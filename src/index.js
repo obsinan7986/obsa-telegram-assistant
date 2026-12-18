@@ -1,5 +1,6 @@
 "use strict";
 
+const http = require("node:http");
 const { Bot, GrammyError, HttpError } = require("grammy");
 const config = require("./config");
 const state = require("./state");
@@ -7,6 +8,7 @@ const { generateAssistantReply } = require("./gemini");
 
 const bot = new Bot(config.telegramBotToken);
 let isShuttingDown = false;
+let healthServer = null;
 
 /**
  * Formats a readable display name for a Telegram user.
@@ -235,7 +237,28 @@ bot.catch((err) => {
 });
 
 /**
- * Stops Telegram polling and closes the MongoDB connection cleanly.
+ * Starts a minimal HTTP health server when PORT is set (required by Render Web Services).
+ * Skipped when running locally or as a Render Background Worker without PORT.
+ */
+function startHealthServer() {
+  const rawPort = process.env.PORT;
+  if (!rawPort) return;
+
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port <= 0) return;
+
+  healthServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("OK");
+  });
+
+  healthServer.listen(port, "0.0.0.0", () => {
+    console.log(`[Health] HTTP health server listening on port ${port}`);
+  });
+}
+
+/**
+ * Stops Telegram polling, HTTP health server, and MongoDB connection cleanly.
  * @param {string} signal
  * @param {number} exitCode
  */
@@ -249,6 +272,10 @@ async function shutdown(signal, exitCode = 0) {
   } catch (error) {
     const details = error instanceof Error ? error.message : String(error);
     console.error(`[Bot] Error stopping polling: ${details}`);
+  }
+
+  if (healthServer) {
+    await new Promise((resolve) => healthServer.close(() => resolve()));
   }
 
   await state.close();
@@ -270,6 +297,7 @@ process.on("unhandledRejection", (reason) => {
 
 async function main() {
   await state.connect();
+  startHealthServer();
 
   await bot.start({
     allowed_updates: ["message", "business_connection", "business_message"],
